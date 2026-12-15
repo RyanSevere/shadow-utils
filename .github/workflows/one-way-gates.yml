@@ -1,0 +1,90 @@
+################################################################################
+# File: one-way-gates.yml
+# Path: {PROJECT_ROOT}/.github/workflows/one-way-gates.yml
+# Created by: Ryan Severe
+# Created: 2026-11-08
+# Last Updated: 2026-11-08
+# Description: One-way gate 1 in CI. Refuses a change whose added lines match
+#              the secret leak denylist. The list comes from a repository
+#              secret, which GitHub withholds from fork pull requests, so the
+#              gate runs on every push and every pull request from this
+#              repository.
+################################################################################
+# ===========================================================================
+#
+#
+#            "~,
+#                *m,
+#                   *9m;
+#                       *%pg
+#                          "YRWu
+#                              *9$&w
+#                                  *R$&w
+#   ;j]@@W;                   *w,      79&&w;
+#   :|*%MT"                     7&&w,      ?78BWw
+# . ,|*       -p     ~            *R$$$gw,     '*MU@m,
+#            =W/?*%NMWgw             *T&$F ,@w;     "*4[%m,
+#              7R$$$$$$$$g          yg$$Gg$@@Hh!j ,w     "*w|j=,
+#       ..     ]K@ww[T$Fff            >*MB&&@@Hh ]hk{!!~^     "*v'
+#          '|;, *M@@&&$P                 $$&@HHH\  ` ;w,,   ,~""
+#            "|jj]]%@F"                  ]$@@H, ;*M%P)a$$C  c
+#           . :|j[M"                     ]@@HHr TfR4&$NE*,/~<'
+#             `!||j]@@@A`                ]@@Hh~ *TT"" "* ^ r  '~
+#                *ojKM"                  l@Hh~  "*|"'   /        `
+#                                        @HHkC ,;!"
+#                                       ]HHhr/|!"'
+#                                       #Hhr!||"
+#                             ,@r       hkr!||'
+#                                      [k{|!"
+#                                     (r!!"        r
+#                                     !!"        r
+#                                      ";      /
+#                                             '
+#                                            '
+# ===========================================================================
+
+
+name: one-way-gates
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Require the secret
+        env:
+          LEAK_DENYLIST: ${{ secrets.LEAK_DENYLIST }}
+        run: |
+          set -euo pipefail
+          if [ -z "$LEAK_DENYLIST" ]; then
+            echo "::error::The LEAK_DENYLIST secret is missing or empty, so gate 1 cannot run."
+            exit 1
+          fi
+      - name: Gate 1, leak denylist
+        env:
+          LEAK_DENYLIST: ${{ secrets.LEAK_DENYLIST }}
+          LOCAL: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.event.after }}
+          REMOTE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$LEAK_DENYLIST" > "$RUNNER_TEMP/leak-denylist"
+          sh githooks/one-way/leak-denylist.sh "$RUNNER_TEMP/leak-denylist" "$LOCAL" "$REMOTE"
+
+  fork-notice:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Say that the gates do not run here
+        run: |
+          set -euo pipefail
+          echo "::warning::The leak gate does not run on fork pull requests, because GitHub withholds secrets from them. It runs on every push and every pull request from this repository."

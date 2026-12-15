@@ -1,0 +1,101 @@
+#!/bin/sh
+# The push gate for this repository. Turn it on per clone:
+#   git config core.hooksPath githooks/self
+#
+# For every branch ref pushed it runs the leak gate. Once per push, when at least
+# one branch ref that is not a deletion is pushed, it then runs the test suites and
+# the builds on the working tree, and refuses the push on any failure. A tag-only
+# or deletion-only push runs nothing.
+
+set -u
+
+if [ -z "${HOME:-}" ]; then
+  echo "pre-push: HOME is not set, so the leak denylist cannot be found. Push refused." >&2
+  exit 1
+fi
+
+root="$(git rev-parse --show-toplevel)" || {
+  echo "pre-push: could not find the repository root. Push refused." >&2
+  exit 1
+}
+cd "$root" || exit 1
+
+pattern_file="$HOME/.config/shadow-utils/leak-denylist"
+gate="$root/githooks/one-way/leak-denylist.sh"
+
+work="$(mktemp -d)" || { echo "pre-push: no temporary directory. Push refused." >&2; exit 1; }
+trap 'rm -rf "$work"' EXIT
+
+# Branch refs that are not deletions, as "remote_ref local_sha remote_sha" lines.
+: > "$work/branches"
+while read -r _local_ref local_sha remote_ref remote_sha; do
+  # The last field keeps any carriage return a CRLF-fed stdin leaves.
+  remote_sha="$(printf '%s' "$remote_sha" | tr -d '\r')"
+
+  # Branches only: a tag push is not gated.
+  case "$remote_ref" in
+    refs/heads/*) ;;
+    *) continue ;;
+  esac
+
+  # An all-zero local sha means the ref is being deleted. Nothing to scan.
+  case "$local_sha" in
+    *[!0]*) ;;
+    *) continue ;;
+  esac
+
+  printf '%s %s %s\n' "$remote_ref" "$local_sha" "$remote_sha" >> "$work/branches"
+done
+
+if [ ! -s "$work/branches" ]; then
+  exit 0
+fi
+
+# The tree tested must be the tree pushed.
+if [ -n "$(git status --porcelain)" ]; then
+  echo "pre-push: the working tree is not clean, so the tree tested is not the tree pushed. Push refused." >&2
+  exit 1
+fi
+head_sha="$(git rev-parse HEAD)" || { echo "pre-push: could not read HEAD. Push refused." >&2; exit 1; }
+while read -r remote_ref local_sha _remote_sha; do
+  if [ "$local_sha" != "$head_sha" ]; then
+    echo "pre-push: $remote_ref is not the checked-out commit, so the tree tested is not the tree pushed. Push refused." >&2
+    exit 1
+  fi
+done < "$work/branches"
+
+# Gate 1 on every branch ref, so every refusal is reported.
+failed=0
+while read -r remote_ref local_sha remote_sha; do
+  if ! sh "$gate" "$pattern_file" "$local_sha" "$remote_sha" < /dev/null; then
+    echo "pre-push: the leak denylist refused $remote_ref" >&2
+    failed=1
+  fi
+done < "$work/branches"
+if [ "$failed" -ne 0 ]; then
+  echo "pre-push: the whole push is refused; nothing was sent." >&2
+  exit 1
+fi
+
+if [ ! -d typescript/node_modules ]; then
+  echo "pre-push: typescript/node_modules is missing: run npm ci in typescript first. Push refused." >&2
+  exit 1
+fi
+
+run() {
+  echo "pre-push: $*" >&2
+  if ! "$@" < /dev/null; then
+    echo "pre-push: failed: $*. Push refused." >&2
+    exit 1
+  fi
+}
+
+wheel_dir="$work/wheel"
+mkdir "$wheel_dir" || exit 1
+
+run python -B -m unittest discover -s python/tests
+run python -m pip wheel ./python --no-deps -w "$wheel_dir"
+run sh -c 'cd typescript && npm test'
+run sh -c 'cd typescript && npm run build && npm pack --dry-run'
+
+exit 0

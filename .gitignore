@@ -1,0 +1,7 @@
+typescript/dist/
+typescript/node_modules/
+typescript/*.tgz
+python/build/
+python/*.egg-info/
+__pycache__/
+*.pyc
