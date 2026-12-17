@@ -113,8 +113,11 @@ def classify(pixel: tuple) -> str:
 def _validate(text: Any, minutes: Any) -> None:
     if not isinstance(text, str) or not text.strip():
         raise TvError("message text must not be empty")
-    if len(text) > MAX_TEXT:
-        raise TvError(f"message text is {len(text)} characters; the limit is {MAX_TEXT}")
+    # The page cuts the text with .slice(0, 280), which counts UTF-16 code units, so
+    # count the same unit here: a character outside the BMP is two units, not one.
+    units = len(text.encode("utf-16-le", "surrogatepass")) // 2
+    if units > MAX_TEXT:
+        raise TvError(f"message text is {units} UTF-16 units; the limit is {MAX_TEXT}")
     if isinstance(minutes, bool) or not isinstance(minutes, int):
         raise TvError(f"minutes must be a whole number, got {minutes!r}")
     if not MIN_MINUTES <= minutes <= MAX_MINUTES:

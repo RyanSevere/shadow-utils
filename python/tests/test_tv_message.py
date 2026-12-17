@@ -108,6 +108,15 @@ class Limits(unittest.TestCase):
             *pixel_steps(SHOWING_RGB),
         ]
 
+    def test_ascii_length_boundaries_are_unchanged(self) -> None:
+        tv, fake, _ = make_tv(self.show_steps())
+        tv.message.show("x" * 280, 5)
+        fake.assert_done()
+        tv, fake, _ = make_tv([])
+        with self.assertRaises(TvError):
+            tv.message.show("x" * 281, 5)
+        fake.assert_no_calls()
+
     def test_text_length_boundaries(self) -> None:
         tv, fake, _ = make_tv(self.show_steps())
         tv.message.show("x" * 280, 5)
@@ -116,6 +125,18 @@ class Limits(unittest.TestCase):
         for bad in ("x" * 281, "", "   ", None, 5):
             with self.assertRaises(TvError):
                 tv.message.show(bad, 5)  # type: ignore[arg-type]
+        fake.assert_no_calls()
+
+    def test_limit_is_counted_in_utf16_units_as_the_page_counts_them(self) -> None:
+        # An emoji outside the Basic Multilingual Plane is one code point but two
+        # UTF-16 units; the page's .slice(0, 280) counts units.
+        emoji = "\U0001F600"
+        tv, fake, _ = make_tv(self.show_steps())
+        tv.message.show(emoji * 140, 5)
+        fake.assert_done()
+        tv, fake, _ = make_tv([])
+        with self.assertRaises(TvError):
+            tv.message.show(emoji * 141, 5)
         fake.assert_no_calls()
 
     def test_minutes_boundaries(self) -> None:
