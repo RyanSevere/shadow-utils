@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<!--
+File: message.html
+Path: {PROJECT_ROOT}/python/shadow_utils/tv/message.html
+Created by: Ryan Severe
+Created: 2026-12-16
+Last Updated: 2026-12-16
+Description: Full-screen message page for a TV's kiosk browser, shipped as package data of shadow_utils.tv.
+  Reads the text from ?t= (up to 280 characters) and the timeout in minutes from ?m=, and renders the text
+  as plain text. OK, Enter or a click dismisses it. Its background colour is a protocol read back by pixel:
+  navy while showing (orange while it flashes), black once dismissed, near-black blue once timed out.
+
+===========================================================================
+
+
+           "~,
+               *m,
+                  *9m;
+                      *%pg
+                         "YRWu
+                             *9$&w
+                                 *R$&w
+  ;j]@@W;                   *w,      79&&w;
+  :|*%MT"                     7&&w,      ?78BWw
+. ,|*       -p     ~            *R$$$gw,     '*MU@m,
+           =W/?*%NMWgw             *T&$F ,@w;     "*4[%m,
+             7R$$$$$$$$g          yg$$Gg$@@Hh!j ,w     "*w|j=,
+      ..     ]K@ww[T$Fff            >*MB&&@@Hh ]hk{!!~^     "*v'
+         '|;, *M@@&&$P                 $$&@HHH\  ` ;w,,   ,~""
+           "|jj]]%@F"                  ]$@@H, ;*M%P)a$$C  c
+          . :|j[M"                     ]@@HHr TfR4&$NE*,/~<'
+            `!||j]@@@A`                ]@@Hh~ *TT"" "* ^ r  '~
+               *ojKM"                  l@Hh~  "*|"'   /        `
+                                       @HHkC ,;!"
+                                      ]HHhr/|!"'
+                                      #Hhr!||"
+                            ,@r       hkr!||'
+                                     [k{|!"
+                                    (r!!"        r
+                                    !!"        r
+                                     ";      /
+                                            '
+                                           '
+===========================================================================
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Message</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b1d3a; color: #fff;
+    font-family: system-ui, sans-serif; overflow: hidden; }
+  #wrap { height: 100%; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center; padding: 0 6vw;
+    box-sizing: border-box; }
+  #msg { font-size: 9vw; line-height: 1.15; font-weight: 700; word-wrap: break-word; }
+  #meta { margin-top: 4vh; font-size: 2.6vw; opacity: .75; }
+  #hint { position: fixed; bottom: 4vh; left: 0; right: 0; text-align: center; font-size: 2vw; opacity: .55; }
+  body.flash { animation: flash 1s ease-in-out 3; }
+  @keyframes flash { 50% { background: #c2410c; } }
+  body.done #wrap, body.done #hint { display: none; }
+  body.done { background: #000; }
+  body.done.timeout { background: #000014; }
+</style>
+</head>
+<body class="flash">
+<div id="wrap"><div id="msg"></div><div id="meta"></div></div>
+<div id="hint">Press OK to dismiss</div>
+<script>
+  var q = new URLSearchParams(location.search);
+  var text = (q.get('t') || '').slice(0, 280) || '(empty message)';
+  var mins = Math.min(Math.max(parseFloat(q.get('m')) || 10, 0.25), 120);
+  document.getElementById('msg').textContent = text;
+  var n = text.length;
+  document.getElementById('msg').style.fontSize = (n > 120 ? 4.5 : n > 60 ? 6 : 9) + 'vw';
+  var sent = new Date();
+  document.getElementById('meta').textContent = 'Sent ' +
+    sent.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  var finished = false;
+  function finish(how) {
+    if (finished) return;
+    finished = true;
+    document.body.className = how === 'TIMEOUT' ? 'done timeout' : 'done';
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' || e.keyCode === 13 || e.keyCode === 23) finish('DISMISSED');
+  });
+  document.addEventListener('click', function () { finish('DISMISSED'); });
+  setTimeout(function () { finish('TIMEOUT'); }, mins * 60000);
+</script>
+</body>
+</html>

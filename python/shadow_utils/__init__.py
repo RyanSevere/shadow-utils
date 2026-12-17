@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/python/shadow_utils/__init__.py
 # Created by: Ryan Severe
 # Created: 2026-09-19
-# Last Updated: 2026-09-19
+# Last Updated: 2026-12-16
 # Description: Package marker for the shared Python utilities. Submodules are
 #              imported explicitly rather than re-exported here, so importing
 #              one utility never drags in the rest. Carries __version__.
@@ -50,4 +50,4 @@ try:
 except PackageNotFoundError:
     __version__ = "0+unknown"
 
-__all__ = ["secrets", "__version__"]
+__all__ = ["secrets", "tv", "__version__"]
