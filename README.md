@@ -60,6 +60,27 @@ An empty value counts as absent for `require`: a blank credential otherwise fail
 
 **Not implemented.** A disk-persisted cache for secrets marked local is not implemented; see #2.
 
+## TV contract (Python)
+
+`shadow_utils.tv` drives an Android TV over adb, with no product named in its code and standard library only. One `Tv` object is one TV: `Tv(Adb("host:5555"), profile)`, with the parts `tv.power`, `tv.keys`, `tv.apps`, `tv.settings`, `tv.kiosk`, `tv.screen` and `tv.message`. The `adb` binary is run with an explicit timeout on every call and `-s <serial>` on every device command; the runner is injectable, so tests use a fake adb and never a TV.
+
+**Unknown is a value.** Every read returns a `Reading`. A failed or unparseable read has the value `UNKNOWN` and a `reason` holding the raw output, never `asleep`, an empty string or a default. Other markers are `UNSET` (a setting that is not set), `NONE` (no app resumed, normal while asleep), `AWAKE` and `ASLEEP`. Writes raise `TvError`, naming the command, the exit code and the output.
+
+**Connect is judged on text.** `adb connect` exits 0 even when it fails, so `connect()` succeeds only on `connected to` or `already connected to`.
+
+**The profile.** A `DeviceProfile` is the only place a product appears, and a missing or empty field is refused at construction, naming it.
+
+- `launcher_package`: the home-screen package.
+- `kiosk_component`: the kiosk browser's `package/.Activity`, the target of every page load.
+- `kiosk_settings_path`: the absolute device path of the kiosk's settings file.
+- `allowed_keys`: key names `press` may send, such as `KEYCODE_DPAD_UP`.
+- `allowed_apps`: packages `open` may start.
+- `allowed_settings`: `namespace/key` entries `put` and `delete` may change, in `system`, `secure` or `global`.
+
+An action outside an allowlist is refused before adb is called. There is no install, uninstall, enable or disable.
+
+**Messages.** `tv.message.show(text, minutes)` wakes the TV, loads the packaged page in the kiosk and confirms it by pixel. Text is 1 to 280 characters and minutes 1 to 120. The page's colour is the signal: navy while showing, black once dismissed, near-black blue once timed out. `watch(minutes)` polls to `dismissed`, `timed_out`, `tv_off`, `left` or `failed`, and `restore(before, outcome)` puts the TV back as `capture()` found it. A second `show` replaces the first; recording it as replaced is the caller's job. One call at a time per TV is the caller's job too.
+
 ## Tests
 
 From the repository root:

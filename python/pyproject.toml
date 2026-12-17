@@ -13,3 +13,6 @@ dependencies = []
 
 [tool.setuptools.packages.find]
 include = ["shadow_utils*"]
+
+[tool.setuptools.package-data]
+"shadow_utils.tv" = ["message.html"]
