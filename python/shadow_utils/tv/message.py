@@ -59,7 +59,9 @@ from .profile import DeviceProfile
 from .screen import Screen
 
 # Where the page is pushed on the device. The same path is overwritten each time.
-DEVICE_PAGE_PATH = "/sdcard/shadow_utils_tv_message.html"
+# /data/local/tmp/ is readable as a file:// URL without the kiosk holding storage
+# permission, which a page under /sdcard would need.
+DEVICE_PAGE_PATH = "/data/local/tmp/shadow_utils_tv_message.html"
 
 MAX_TEXT = 280
 MIN_MINUTES = 1

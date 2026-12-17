@@ -131,6 +131,11 @@ class Limits(unittest.TestCase):
 
 
 class Page(unittest.TestCase):
+    def test_page_goes_where_the_kiosk_can_read_it_without_storage_permission(self) -> None:
+        # A kiosk browser opens a file:// page under /data/local/tmp/ with no
+        # storage permission; a page under /sdcard needs that permission.
+        self.assertTrue(DEVICE_PAGE_PATH.startswith("/data/local/tmp/"), DEVICE_PAGE_PATH)
+
     def test_page_ships_as_package_data_and_holds_the_protocol(self) -> None:
         html = page_html()
         for colour in ("#0b1d3a", "#c2410c", "#000014"):
