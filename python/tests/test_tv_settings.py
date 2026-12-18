@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/python/tests/test_tv_settings.py
 # Created by: Ryan Severe
 # Created: 2026-12-16
-# Last Updated: 2026-12-16
+# Last Updated: 2026-12-18
 # Description: Tests for Android settings: null is UNSET, an unreadable value is
 #              UNKNOWN, and put and delete are limited to the profile's list.
 ################################################################################
@@ -42,13 +42,14 @@
 # ===========================================================================
 
 
+import dataclasses
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from fake_adb import fail, make_tv, ok, shell  # noqa: E402
+from fake_adb import example_profile, fail, make_tv, ok, shell  # noqa: E402
 from shadow_utils.tv import UNKNOWN, UNSET, TvError  # noqa: E402
 
 GET = shell("settings get global example_flag")
@@ -114,6 +115,15 @@ class PutAndDelete(unittest.TestCase):
             tv.settings.put("secure", "example_flag", "1")
         with self.assertRaises(TvError):
             tv.settings.delete("global", "other_key")
+        fake.assert_no_calls()
+
+    def test_empty_allowlist_refuses_put_and_delete_before_adb(self) -> None:
+        profile = dataclasses.replace(example_profile(), allowed_settings=[])
+        tv, fake, _ = make_tv([], profile=profile)
+        with self.assertRaises(TvError):
+            tv.settings.put("global", "example_flag", "1")
+        with self.assertRaises(TvError):
+            tv.settings.delete("global", "example_flag")
         fake.assert_no_calls()
 
     def test_put_refuses_empty_or_multiline_values(self) -> None:

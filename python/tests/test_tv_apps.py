@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/python/tests/test_tv_apps.py
 # Created by: Ryan Severe
 # Created: 2026-12-16
-# Last Updated: 2026-12-16
+# Last Updated: 2026-12-18
 # Description: Tests for apps: the front package, NONE while asleep, the installed
 #              list, and open limited to the profile's allowlist.
 ################################################################################
@@ -42,13 +42,14 @@
 # ===========================================================================
 
 
+import dataclasses
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from fake_adb import fail, make_tv, ok, shell  # noqa: E402
+from fake_adb import example_profile, fail, make_tv, ok, shell  # noqa: E402
 from shadow_utils.tv import NONE, UNKNOWN, TvError  # noqa: E402
 
 FRONT = shell("dumpsys activity activities | grep mResumedActivity")
@@ -115,6 +116,13 @@ class Open(unittest.TestCase):
         for bad in ("com.example.other", "com.example.player; reboot", "", None):
             with self.assertRaises(TvError):
                 tv.apps.open(bad)  # type: ignore[arg-type]
+        fake.assert_no_calls()
+
+    def test_empty_allowlist_refuses_every_app_before_adb(self) -> None:
+        profile = dataclasses.replace(example_profile(), allowed_apps=[])
+        tv, fake, _ = make_tv([], profile=profile)
+        with self.assertRaises(TvError):
+            tv.apps.open("com.example.player")
         fake.assert_no_calls()
 
     def test_monkey_abort_is_an_error(self) -> None:
