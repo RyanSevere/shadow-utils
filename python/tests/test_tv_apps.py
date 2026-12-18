@@ -55,6 +55,8 @@ from shadow_utils.tv import NONE, UNKNOWN, TvError  # noqa: E402
 FRONT = shell("dumpsys activity activities | grep mResumedActivity")
 LIST = shell("pm list packages")
 OPEN = shell("monkey -p com.example.player -c android.intent.category.LAUNCHER 1")
+OPEN_TV = shell("monkey -p com.example.player -c android.intent.category.LEANBACK_LAUNCHER 1")
+NO_ACTIVITY = "** No activities found to run, monkey aborted.\n"
 REAL = "    mResumedActivity: ActivityRecord{36a383d u0 com.example.launcher/.ui.HomeActivity t3767}\n"
 
 
@@ -106,9 +108,40 @@ class Installed(unittest.TestCase):
 
 
 class Open(unittest.TestCase):
-    def test_allowed_app_is_opened(self) -> None:
-        tv, fake, _ = make_tv([(OPEN, ok("Events injected: 1\n"))])
+    def test_tv_only_app_opens_with_one_call(self) -> None:
+        tv, fake, _ = make_tv([(OPEN_TV, ok("Events injected: 1\n"))])
         tv.apps.open("com.example.player")
+        fake.assert_done()
+
+    def test_phone_only_app_opens_after_the_tv_category_finds_nothing(self) -> None:
+        tv, fake, _ = make_tv([(OPEN_TV, ok(NO_ACTIVITY)), (OPEN, ok("Events injected: 1\n"))])
+        tv.apps.open("com.example.player")
+        fake.assert_done()
+
+    def test_no_activities_with_non_zero_exit_moves_on(self) -> None:
+        steps = [(OPEN_TV, fail(252, NO_ACTIVITY, "")), (OPEN, ok("Events injected: 1\n"))]
+        tv, fake, _ = make_tv(steps)
+        tv.apps.open("com.example.player")
+        fake.assert_done()
+
+    def test_neither_category_raises_with_the_second_command(self) -> None:
+        tv, _, _ = make_tv([(OPEN_TV, ok(NO_ACTIVITY)), (OPEN, ok(NO_ACTIVITY))])
+        with self.assertRaises(TvError) as caught:
+            tv.apps.open("com.example.player")
+        self.assertIn("android.intent.category.LAUNCHER", caught.exception.command)
+        self.assertNotIn("LEANBACK", caught.exception.command)
+        self.assertIn("monkey aborted", caught.exception.output)
+
+    def test_connection_failure_on_the_first_call_is_not_retried(self) -> None:
+        tv, fake, _ = make_tv([(OPEN_TV, TvError("timed out after 5s"))])
+        with self.assertRaises(TvError):
+            tv.apps.open("com.example.player")
+        fake.assert_done()
+
+    def test_other_failure_on_the_first_call_raises_at_once(self) -> None:
+        tv, fake, _ = make_tv([(OPEN_TV, fail(1, "", "boom"))])
+        with self.assertRaises(TvError):
+            tv.apps.open("com.example.player")
         fake.assert_done()
 
     def test_app_outside_the_allowlist_is_refused_before_adb(self) -> None:
@@ -126,12 +159,12 @@ class Open(unittest.TestCase):
         fake.assert_no_calls()
 
     def test_monkey_abort_is_an_error(self) -> None:
-        tv, _, _ = make_tv([(OPEN, ok("** No activities found to run, monkey aborted.\n"))])
+        tv, _, _ = make_tv([(OPEN_TV, ok("** monkey aborted due to error.\n"))])
         with self.assertRaises(TvError):
             tv.apps.open("com.example.player")
 
     def test_failed_open_raises(self) -> None:
-        tv, _, _ = make_tv([(OPEN, fail(1, "", "boom"))])
+        tv, _, _ = make_tv([(OPEN_TV, fail(1, "", "boom"))])
         with self.assertRaises(TvError):
             tv.apps.open("com.example.player")
 

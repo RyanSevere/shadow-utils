@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/python/tests/test_tv_message.py
 # Created by: Ryan Severe
 # Created: 2026-12-16
-# Last Updated: 2026-12-16
+# Last Updated: 2026-12-18
 # Description: Tests for the on-screen message: input limits, the page protocol
 #              (colour signals read by pixel), show, watch outcomes and restore.
 ################################################################################
@@ -360,7 +360,7 @@ class Restore(unittest.TestCase):
             tv.message.restore(Before(ASLEEP, NONE), Outcome(TIMED_OUT))
 
     def test_another_app_is_reopened(self) -> None:
-        launch = shell("monkey -p com.example.player -c android.intent.category.LAUNCHER 1")
+        launch = shell("monkey -p com.example.player -c android.intent.category.LEANBACK_LAUNCHER 1")
         tv, fake, _ = make_tv([(launch, ok("Events injected: 1\n"))])
         tv.message.restore(Before(AWAKE, "com.example.player"), Outcome(DISMISSED))
         fake.assert_done()

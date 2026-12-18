@@ -4,10 +4,11 @@
 # Path: {PROJECT_ROOT}/python/shadow_utils/tv/apps.py
 # Created by: Ryan Severe
 # Created: 2026-12-16
-# Last Updated: 2026-12-16
+# Last Updated: 2026-12-18
 # Description: Apps on the TV: front() names the package in front (NONE when
 #              nothing is resumed), installed() lists packages, open() starts an
-#              app from the profile's allowlist. No install, uninstall, enable
+#              app from the profile's allowlist, trying the TV launcher entry
+#              before the phone-style one. No install, uninstall, enable
 #              or disable, ever.
 ################################################################################
 # ===========================================================================
@@ -51,6 +52,12 @@ from .profile import DeviceProfile
 
 _RESUMED = re.compile(r"mResumedActivity:.*?\bu\d+ ([^\s/]+)/")
 _PACKAGE_LINE = re.compile(r"^package:(\S+)$")
+# The TV entry first, then the phone-style one.
+_CATEGORIES = (
+    "android.intent.category.LEANBACK_LAUNCHER",
+    "android.intent.category.LAUNCHER",
+)
+_NO_ACTIVITY = "No activities found to run"
 
 
 class Apps:
@@ -97,9 +104,22 @@ class Apps:
         """Start an app. Only packages in the profile's allowlist are opened."""
         if not isinstance(package, str) or package not in self._profile.allowed_apps:
             raise TvError(f"app {package!r} is not in the profile's allowed_apps")
-        command = shell_join(
-            "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"
-        )
-        output = self._adb.shell(command)
-        if "monkey aborted" in output:
-            raise TvError("the app could not be started", command=command, returncode=0, output=output)
+        for category in _CATEGORIES:
+            command = shell_join("monkey", "-p", package, "-c", category, "1")
+            try:
+                output = self._adb.shell(command)
+            except TvError as error:
+                if _NO_ACTIVITY in error.output and category != _CATEGORIES[-1]:
+                    continue
+                raise
+            if _NO_ACTIVITY in output:
+                if category != _CATEGORIES[-1]:
+                    continue
+                raise TvError(
+                    "the app could not be started", command=command, returncode=0, output=output
+                )
+            if "monkey aborted" in output:
+                raise TvError(
+                    "the app could not be started", command=command, returncode=0, output=output
+                )
+            return
