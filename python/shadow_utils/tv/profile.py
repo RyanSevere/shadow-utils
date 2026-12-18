@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/python/shadow_utils/tv/profile.py
 # Created by: Ryan Severe
 # Created: 2026-12-16
-# Last Updated: 2026-12-16
+# Last Updated: 2026-12-18
 # Description: DeviceProfile, the frozen description of one kind of TV that the
 #              caller passes in: the launcher package, the kiosk component and
 #              settings path, and the key, app and settings allowlists. Refused
@@ -67,14 +67,16 @@ def _text(field: str, value: Any, pattern: "re.Pattern[str]") -> str:
     return value
 
 
-def _allowlist(field: str, value: Any, pattern: "re.Pattern[str]") -> frozenset:
+def _allowlist(
+    field: str, value: Any, pattern: "re.Pattern[str]", *, allow_empty: bool
+) -> frozenset:
     if value is None or isinstance(value, (str, bytes)) or not isinstance(value, Iterable):
         raise TvError(f"profile field {field} must be a collection of strings")
     try:
         items = frozenset(value)
     except TypeError as error:
         raise TvError(f"profile field {field} holds an entry that is not text: {error}") from error
-    if not items:
+    if not items and not allow_empty:
         raise TvError(f"profile field {field} is empty: an empty allowlist is refused")
     for item in items:
         if not isinstance(item, str) or not pattern.match(item):
@@ -97,12 +99,13 @@ class DeviceProfile:
         _text("launcher_package", self.launcher_package, PACKAGE)
         _text("kiosk_component", self.kiosk_component, COMPONENT)
         _text("kiosk_settings_path", self.kiosk_settings_path, DEVICE_PATH)
-        for field, pattern in (
-            ("allowed_keys", KEY),
-            ("allowed_apps", PACKAGE),
-            ("allowed_settings", SETTING),
+        for field, pattern, allow_empty in (
+            ("allowed_keys", KEY, False),
+            ("allowed_apps", PACKAGE, True),
+            ("allowed_settings", SETTING, True),
         ):
-            object.__setattr__(self, field, _allowlist(field, getattr(self, field), pattern))
+            value = _allowlist(field, getattr(self, field), pattern, allow_empty=allow_empty)
+            object.__setattr__(self, field, value)
 
     @property
     def kiosk_package(self) -> str:

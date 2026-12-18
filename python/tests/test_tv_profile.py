@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/python/tests/test_tv_profile.py
 # Created by: Ryan Severe
 # Created: 2026-12-16
-# Last Updated: 2026-12-16
+# Last Updated: 2026-12-18
 # Description: Tests for DeviceProfile: a missing field, an empty field or an
 #              empty allowlist is refused at construction, naming what is wrong.
 ################################################################################
@@ -94,10 +94,22 @@ class Profile(unittest.TestCase):
             self.assertIn(field, str(caught.exception))
 
     def test_empty_allowlists_are_refused_by_name(self) -> None:
-        for field in ("allowed_keys", "allowed_apps", "allowed_settings"):
+        for empty in ([], (), frozenset()):
+            with self.assertRaises(TvError) as caught:
+                DeviceProfile(**{**VALID, "allowed_keys": empty})
+            self.assertIn("allowed_keys", str(caught.exception))
+
+    def test_empty_apps_and_settings_are_accepted_and_allow_nothing(self) -> None:
+        for field in ("allowed_apps", "allowed_settings"):
             for empty in ([], (), frozenset()):
+                profile = DeviceProfile(**{**VALID, field: empty})
+                self.assertEqual(getattr(profile, field), frozenset())
+
+    def test_none_and_text_are_still_refused_for_apps_and_settings(self) -> None:
+        for field in ("allowed_apps", "allowed_settings"):
+            for bad in (None, "", b""):
                 with self.assertRaises(TvError) as caught:
-                    DeviceProfile(**{**VALID, field: empty})
+                    DeviceProfile(**{**VALID, field: bad})
                 self.assertIn(field, str(caught.exception))
 
     def test_a_bare_string_is_not_an_allowlist(self) -> None:

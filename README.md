@@ -68,14 +68,14 @@ An empty value counts as absent for `require`: a blank credential otherwise fail
 
 **Connect is judged on text.** `adb connect` exits 0 even when it fails, so `connect()` succeeds only on `connected to` or `already connected to`.
 
-**The profile.** A `DeviceProfile` is the only place a product appears, and a missing or empty field is refused at construction, naming it.
+**The profile.** A `DeviceProfile` is the only place a product appears, and a missing or empty field is refused at construction, naming it. The exceptions are `allowed_apps` and `allowed_settings`, where an empty list is accepted and allows nothing.
 
 - `launcher_package`: the home-screen package.
 - `kiosk_component`: the kiosk browser's `package/.Activity`, the target of every page load.
 - `kiosk_settings_path`: the absolute device path of the kiosk's settings file.
 - `allowed_keys`: key names `press` may send, such as `KEYCODE_DPAD_UP`.
-- `allowed_apps`: packages `open` may start.
-- `allowed_settings`: `namespace/key` entries `put` and `delete` may change, in `system`, `secure` or `global`.
+- `allowed_apps`: packages `open` may start. An empty list allows nothing.
+- `allowed_settings`: `namespace/key` entries `put` and `delete` may change, in `system`, `secure` or `global`. An empty list allows nothing.
 
 An action outside an allowlist is refused before adb is called. There is no install, uninstall, enable or disable.
 
