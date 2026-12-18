@@ -4,8 +4,8 @@
 # Path: {PROJECT_ROOT}/python/shadow_utils/capmap/sources.py
 # Created by: Ryan Severe
 # Created: 2026-12-14
-# Last Updated: 2026-12-14
-# Description: The outside world of the capability-map engine: the four source
+# Last Updated: 2026-12-18
+# Description: The outside world of the capability-map engine: the source
 #              protocols, their data types and errors, the GitHub, Prometheus
 #              and urllib implementations, and sources_from_env. Every call has
 #              a timeout, and no error text carries the token.
@@ -62,6 +62,8 @@ from .model import REF_RE
 
 DEFAULT_TIMEOUT_S = 10
 GRAPHQL_BATCH = 15
+SEARCH_PAGE_SIZE = 100
+SEARCH_LIMIT = 1000  # GitHub search returns no more than this many results
 _USER_AGENT = "shadow-utils-capmap"
 
 
@@ -86,6 +88,13 @@ class Ticket:
     status: str | None
     goal: str | None
     milestone: str | None
+
+
+@dataclass(frozen=True)
+class UnplacedTicket:
+    ref: str
+    title: str
+    url: str
 
 
 @dataclass(frozen=True)
@@ -116,6 +125,13 @@ class TicketSource(Protocol):
     def fetch(self, refs: list[str]) -> dict[str, "Ticket | SourceError"]: ...
 
 
+class UnplacedSource(Protocol):
+    def open_for(self, key: str) -> list[UnplacedTicket]:
+        """The open tickets marked for the product `key`. The source holds the
+        label prefix. Raises SourceError when it cannot find out."""
+        ...
+
+
 class RepoSource(Protocol):
     def snapshot(self, repo: str) -> RepoSnapshot: ...
 
@@ -134,6 +150,7 @@ class Sources:
     repo: RepoSource
     prom: PromSource
     http: HttpSource
+    unplaced: UnplacedSource | None = None
 
 
 def _scrub(text: str, token: str | None) -> str:
@@ -192,6 +209,17 @@ def _json(url: str, **kw) -> object:
         raise SourceError(f"{url}: answer is not JSON") from None
 
 
+def _graphql_answer(url: str, query: str, variables: dict | None, token: str, timeout_s: float) -> dict:
+    """One GraphQL POST. Returns the answer as a JSON object, raises SourceError otherwise."""
+    payload: dict = {"query": query}
+    if variables is not None:
+        payload["variables"] = variables
+    answer = _json(url, timeout_s=timeout_s, token=token, body=json.dumps(payload).encode())
+    if not isinstance(answer, dict):
+        raise SourceError(f"{url}: answer is not a JSON object")
+    return answer
+
+
 _TICKET_BLOCK = """\
 r{i}: repository(owner: "{owner}", name: "{name}") {{
   issue(number: {number}) {{
@@ -247,14 +275,7 @@ class GitHubTickets:
             blocks.append(_TICKET_BLOCK.format(i=i, owner=owner, name=name, number=number))
         query = "query {\n" + "".join(blocks) + "}"
         try:
-            answer = _json(
-                self._url,
-                timeout_s=self._timeout_s,
-                token=self._token,
-                body=json.dumps({"query": query}).encode(),
-            )
-            if not isinstance(answer, dict):
-                raise SourceError(f"{self._url}: answer is not a JSON object")
+            answer = _graphql_answer(self._url, query, None, self._token, self._timeout_s)
             errors = answer.get("errors") or []
             if not isinstance(errors, list):
                 raise SourceError(f"{self._url}: errors entry is not a list")
@@ -300,6 +321,109 @@ class GitHubTickets:
                 goal = (item.get("goal") or {}).get("text")
                 break
         return Ticket(state, reason, on_board, status, goal, milestone)
+
+
+_SEARCH_QUERY = """\
+query($q: String!, $after: String) {
+  search(query: $q, type: ISSUE, first: 100, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on Issue { number title url repository { nameWithOwner } } }
+  }
+}
+"""
+
+_MAX_SEARCH_PAGES = SEARCH_LIMIT // SEARCH_PAGE_SIZE + 1
+
+
+class GitHubUnplaced:
+    """Lists the open issues of one owner that carry a label, through GitHub GraphQL search."""
+
+    def __init__(
+        self,
+        token: str,
+        owner: str,
+        prefix: str,
+        base_url: str = "https://api.github.com",
+        timeout_s: float = DEFAULT_TIMEOUT_S,
+    ):
+        self._token = token
+        self._owner = owner
+        self._prefix = prefix
+        self._url = base_url.rstrip("/") + "/graphql"
+        self._timeout_s = timeout_s
+
+    def open_for(self, key: str) -> list[UnplacedTicket]:
+        return self.open_labelled(self._prefix + key)
+
+    def open_labelled(self, label: str) -> list[UnplacedTicket]:
+        if '"' in label or "\\" in label or any(ord(ch) < 32 for ch in label):
+            raise SourceError("label cannot be searched: it has a quote, backslash or control character")
+        search = f'user:{self._owner} is:issue is:open label:"{label}"'
+        found: dict[str, UnplacedTicket] = {}
+        cursors: set[str] = set()
+        after: str | None = None
+        for page in range(_MAX_SEARCH_PAGES):
+            result = self._page(search, after)
+            if page == 0:
+                count = result.get("issueCount")
+                if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+                    raise SourceError(f"{self._url}: search answer has no issueCount")
+                if count > SEARCH_LIMIT:
+                    raise SourceError(f"{self._url}: {count} matches; GitHub search returns at most {SEARCH_LIMIT}")
+            nodes = result.get("nodes")
+            if not isinstance(nodes, list):
+                raise SourceError(f"{self._url}: search answer has no nodes")
+            for item in nodes:
+                ticket = self._ticket(item)
+                found.setdefault(ticket.ref.casefold(), ticket)
+            info = result.get("pageInfo")
+            if not isinstance(info, dict) or not isinstance(info.get("hasNextPage"), bool):
+                raise SourceError(f"{self._url}: search answer has no pageInfo")
+            if not info["hasNextPage"]:
+                return list(found.values())
+            cursor = info.get("endCursor")
+            if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                raise SourceError(f"{self._url}: search paging did not advance")
+            cursors.add(cursor)
+            after = cursor
+        raise SourceError(f"{self._url}: search paging did not end")
+
+    def _page(self, search: str, after: str | None) -> dict:
+        answer = _graphql_answer(self._url, _SEARCH_QUERY, {"q": search, "after": after}, self._token, self._timeout_s)
+        errors = answer.get("errors")
+        if errors:
+            messages = errors if isinstance(errors, list) else [errors]
+            text = "; ".join(
+                str(e.get("message", "error")) if isinstance(e, dict) else str(e) for e in messages
+            )
+            raise SourceError(f"{self._url}: GraphQL error: {_scrub(text, self._token)}")
+        data = answer.get("data")
+        result = data.get("search") if isinstance(data, dict) else None
+        if not isinstance(result, dict):
+            raise SourceError(f"{self._url}: GraphQL answer has no search result")
+        return result
+
+    def _ticket(self, item: object) -> UnplacedTicket:
+        try:
+            number = item["number"]  # type: ignore[index]
+            title = item["title"]  # type: ignore[index]
+            url = item["url"]  # type: ignore[index]
+            repo = item["repository"]["nameWithOwner"]  # type: ignore[index]
+        except (KeyError, TypeError):
+            raise SourceError(f"{self._url}: a search result is missing its number, title, url or repository") from None
+        ref = f"{repo}#{number}"
+        if (
+            not isinstance(number, int)
+            or isinstance(number, bool)
+            or number < 1
+            or not isinstance(title, str)
+            or not isinstance(url, str)
+            or not isinstance(repo, str)
+            or not REF_RE.match(ref)
+        ):
+            raise SourceError(f"{self._url}: a search result has the wrong shape")
+        return UnplacedTicket(ref, title, url)
 
 
 class GitHubRepo:
@@ -424,9 +548,11 @@ def sources_from_env() -> Sources:
     prom_url = _required("CAPMAP_PROM_URL")
     if not re.fullmatch(r"https?://[^/\s]+\S*", prom_url):
         raise ConfigurationError("CAPMAP_PROM_URL must be an http:// or https:// URL")
+    prefix = os.environ.get("CAPMAP_TICKET_LABEL_PREFIX", "").strip()
     return Sources(
         tickets=GitHubTickets(token, owner, int(number_text)),
         repo=GitHubRepo(token),
         prom=PrometheusSource(prom_url),
         http=UrllibHttp(),
+        unplaced=GitHubUnplaced(token, owner, prefix) if prefix else None,
     )

@@ -4,12 +4,13 @@
 # Path: {PROJECT_ROOT}/python/tests/test_capmap_sources.py
 # Created by: Ryan Severe
 # Created: 2026-12-14
-# Last Updated: 2026-12-14
+# Last Updated: 2026-12-18
 # Description: Tests for the capability-map sources against a loopback http.server
 #              stand-in. Covers the GraphQL query text and batching, the board
 #              filter, the errors rule, the unredirected token header, the repo
-#              and Prometheus reads, UrllibHttp's error mapping (the one patch of
-#              urllib) and sources_from_env.
+#              and Prometheus reads, the unplaced-ticket search (query, pages,
+#              the 1,000 limit, malformed answers), UrllibHttp's error mapping
+#              (the one patch of urllib) and sources_from_env.
 ################################################################################
 # ===========================================================================
 #
@@ -64,10 +65,12 @@ from shadow_utils.capmap import CertError, ConfigurationError, SourceError  # no
 from shadow_utils.capmap.sources import (  # noqa: E402
     GitHubRepo,
     GitHubTickets,
+    GitHubUnplaced,
     PrometheusSource,
     Sources,
     Target,
     Ticket,
+    UnplacedTicket,
     UrllibHttp,
     sources_from_env,
 )
@@ -618,6 +621,221 @@ class FromEnv(unittest.TestCase):
     def test_configuration_error_is_its_own_class(self):
         self.assertIsNot(ConfigurationError, secrets_module.ConfigurationError)
         self.assertFalse(issubclass(ConfigurationError, secrets_module.SecretsError))
+
+    def test_unplaced_is_off_when_the_prefix_is_unset_empty_or_blank(self):
+        for value in (None, "", "   "):
+            with self.subTest(value):
+                with self.env(CAPMAP_TICKET_LABEL_PREFIX=value):
+                    self.assertIsNone(sources_from_env().unplaced)
+
+    def test_unplaced_is_built_when_the_prefix_is_set(self):
+        with self.env(CAPMAP_TICKET_LABEL_PREFIX="map:"):
+            s = sources_from_env()
+        self.assertIsInstance(s.unplaced, GitHubUnplaced)
+
+
+SEARCH_QUERY = (
+    "query($q: String!, $after: String) { search(query: $q, type: ISSUE, first: 100, after: $after) "
+    "{ issueCount pageInfo { hasNextPage endCursor } nodes { ... on Issue "
+    "{ number title url repository { nameWithOwner } } } } }"
+)
+
+
+def found(number, repo="acme/widgets", title=None):
+    return {
+        "number": number,
+        "title": title if title is not None else f"Ticket {number}",
+        "url": f"https://example.invalid/{repo}/issues/{number}",
+        "repository": {"nameWithOwner": repo},
+    }
+
+
+def search_page(nodes, count=None, next_cursor=None, has_next=None):
+    more = bool(next_cursor) if has_next is None else has_next
+    return graphql(
+        {
+            "search": {
+                "issueCount": len(nodes) if count is None else count,
+                "pageInfo": {"hasNextPage": more, "endCursor": next_cursor},
+                "nodes": nodes,
+            }
+        }
+    )
+
+
+def unplaced_for(stub, prefix="map:", **kw):
+    return GitHubUnplaced(TOKEN, "BoardOwner", prefix, base_url=stub.url, **kw)
+
+
+class GitHubUnplacedQuery(unittest.TestCase):
+    def test_query_text_and_variables_are_exactly_the_decided_ones(self):
+        stub = serve(self, lambda r, s: search_page([]))
+        unplaced_for(stub).open_labelled("map:billing")
+        self.assertEqual(len(stub.requests), 1)
+        req = stub.requests[0]
+        self.assertEqual((req["method"], req["path"]), ("POST", "/graphql"))
+        sent = json.loads(req["body"])
+        self.assertEqual(" ".join(sent["query"].split()), SEARCH_QUERY)
+        self.assertEqual(
+            sent["variables"],
+            {"q": 'user:BoardOwner is:issue is:open label:"map:billing"', "after": None},
+        )
+
+    def test_open_for_builds_the_label_from_the_prefix_and_the_product_key(self):
+        stub = serve(self, lambda r, s: search_page([found(1)]))
+        out = unplaced_for(stub, prefix="map:").open_for("billing")
+        sent = json.loads(stub.requests[0]["body"])
+        self.assertIn('label:"map:billing"', sent["variables"]["q"])
+        self.assertEqual(out, [UnplacedTicket("acme/widgets#1", "Ticket 1", "https://example.invalid/acme/widgets/issues/1")])
+
+    def test_requests_carry_the_token(self):
+        stub = serve(self, lambda r, s: search_page([]))
+        unplaced_for(stub).open_labelled("map:a")
+        self.assertEqual(stub.requests[0]["headers"]["authorization"], f"Bearer {TOKEN}")
+
+    def test_a_label_that_could_break_the_query_is_refused_before_any_request(self):
+        stub = serve(self, lambda r, s: search_page([]))
+        for label in ('map:"x', "map:\\x", "map:a\nb"):
+            with self.subTest(label):
+                with self.assertRaises(SourceError):
+                    unplaced_for(stub).open_labelled(label)
+        self.assertEqual(stub.requests, [])
+
+    def test_no_match_is_an_empty_list(self):
+        stub = serve(self, lambda r, s: search_page([]))
+        self.assertEqual(unplaced_for(stub).open_labelled("map:a"), [])
+
+
+class GitHubUnplacedPages(unittest.TestCase):
+    def pages(self, total, per_page=100):
+        """A responder serving `total` tickets, per_page at a time, by cursor."""
+
+        def responder(r, s):
+            after = json.loads(r["body"])["variables"]["after"]
+            start = 0 if after is None else int(after)
+            end = min(start + per_page, total)
+            nodes = [found(n) for n in range(start + 1, end + 1)]
+            return search_page(nodes, count=total, next_cursor=str(end) if end < total else None)
+
+        return responder
+
+    def test_one_hundred_matches_is_one_page(self):
+        stub = serve(self, self.pages(100))
+        out = unplaced_for(stub).open_labelled("map:a")
+        self.assertEqual(len(out), 100)
+        self.assertEqual(len(stub.requests), 1)
+
+    def test_one_hundred_and_one_matches_is_two_pages_and_the_cursor_is_sent(self):
+        stub = serve(self, self.pages(101))
+        out = unplaced_for(stub).open_labelled("map:a")
+        self.assertEqual(len(out), 101)
+        self.assertEqual(len(stub.requests), 2)
+        self.assertEqual(json.loads(stub.requests[1]["body"])["variables"]["after"], "100")
+
+    def test_exactly_one_thousand_is_read_in_full(self):
+        stub = serve(self, self.pages(1000))
+        self.assertEqual(len(unplaced_for(stub).open_labelled("map:a")), 1000)
+        self.assertEqual(len(stub.requests), 10)
+
+    def test_more_than_a_thousand_is_an_error_decided_on_the_first_page(self):
+        stub = serve(self, self.pages(1001))
+        with self.assertRaises(SourceError) as cm:
+            unplaced_for(stub).open_labelled("map:a")
+        self.assertIn("1000", str(cm.exception))
+        self.assertEqual(len(stub.requests), 1)
+
+    def test_a_ticket_on_two_pages_is_listed_once(self):
+        answers = [
+            search_page([found(1), found(2)], count=3, next_cursor="c1"),
+            search_page([found(2), found(3)], count=3),
+        ]
+        stub = serve(self, lambda r, s: answers[len(stub.requests) - 1])
+        out = unplaced_for(stub).open_labelled("map:a")
+        self.assertEqual([t.ref for t in out], ["acme/widgets#1", "acme/widgets#2", "acme/widgets#3"])
+
+    def test_a_cursor_that_does_not_advance_is_an_error_not_a_loop(self):
+        stub = serve(self, lambda r, s: search_page([found(len(stub.requests))], count=500, next_cursor="same"))
+        with self.assertRaises(SourceError):
+            unplaced_for(stub).open_labelled("map:a")
+        self.assertLessEqual(len(stub.requests), 3)
+
+    def test_a_next_page_with_no_cursor_is_an_error(self):
+        stub = serve(self, lambda r, s: search_page([found(1)], count=500, has_next=True))
+        with self.assertRaises(SourceError):
+            unplaced_for(stub).open_labelled("map:a")
+        self.assertEqual(len(stub.requests), 1)
+
+
+class GitHubUnplacedFailures(unittest.TestCase):
+    def read(self, body):
+        stub = serve(self, lambda r, s: body)
+        with self.assertRaises(SourceError) as cm:
+            unplaced_for(stub).open_labelled("map:a")
+        self.assertNotIn(TOKEN, str(cm.exception))
+        return str(cm.exception)
+
+    def page_with(self, nodes):
+        return search_page(nodes)
+
+    def test_nodes_missing_is_an_error(self):
+        self.read(graphql({"search": {"issueCount": 0, "pageInfo": {"hasNextPage": False, "endCursor": None}}}))
+        self.read(graphql({"search": {"issueCount": 1, "pageInfo": {"hasNextPage": False}, "nodes": "x"}}))
+
+    def test_search_or_data_missing_is_an_error(self):
+        self.read(graphql({}))
+        self.read(graphql(None))
+        self.read((200, [1], {}))
+        self.read((200, "not json", {}))
+
+    def test_issue_count_missing_or_wrong_type_is_an_error(self):
+        self.read(graphql({"search": {"pageInfo": {"hasNextPage": False}, "nodes": []}}))
+        self.read(graphql({"search": {"issueCount": "3", "pageInfo": {"hasNextPage": False}, "nodes": []}}))
+
+    def test_a_node_with_no_number_title_url_or_repository_is_an_error_not_a_skipped_row(self):
+        good = found(2)
+        for key in ("number", "title", "url", "repository"):
+            with self.subTest(key):
+                bad = found(1)
+                del bad[key]
+                self.read(self.page_with([bad, good]))
+        for bad in ({}, None, "x", {**found(1), "number": "1"}, {**found(1), "number": True},
+                    {**found(1), "number": 0}, {**found(1), "title": 5},
+                    {**found(1), "repository": {"nameWithOwner": "no-slash"}},
+                    {**found(1), "repository": {}}):
+            with self.subTest(bad):
+                self.read(self.page_with([bad]))
+
+    def test_graphql_errors_are_an_error_even_with_data_and_never_carry_the_token(self):
+        body = graphql({"search": {"issueCount": 0, "pageInfo": {"hasNextPage": False}, "nodes": []}},
+                       errors=[{"message": f"bad credentials {TOKEN}"}])
+        text = self.read(body)
+        self.assertIn("GraphQL", text)
+
+    def test_http_errors_are_errors_without_the_token(self):
+        for status in (401, 403, 500, 502):
+            with self.subTest(status):
+                self.assertIn(str(status), self.read((status, "denied " + TOKEN, {})))
+
+    def test_an_error_on_a_later_page_fails_the_whole_read(self):
+        answers = [search_page([found(1)], count=150, next_cursor="c1"), (502, "bad", {})]
+        stub = serve(self, lambda r, s: answers[len(stub.requests) - 1])
+        with self.assertRaises(SourceError):
+            unplaced_for(stub).open_labelled("map:a")
+
+    def test_slow_server_is_an_error_within_the_timeout(self):
+        stub = serve(self, lambda r, s: (s.release.wait(10), {}, {})[:0] or search_page([]))
+        started = time.monotonic()
+        with self.assertRaises(SourceError):
+            unplaced_for(stub, timeout_s=0.4).open_labelled("map:a")
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_refused_connection_is_an_error_without_the_token(self):
+        stub = serve(self, lambda r, s: search_page([]))
+        url = stub.url
+        stub.close()
+        with self.assertRaises(SourceError) as cm:
+            GitHubUnplaced(TOKEN, "boardowner", "map:", base_url=url, timeout_s=1).open_labelled("map:a")
+        self.assertNotIn(TOKEN, str(cm.exception))
 
 
 if __name__ == "__main__":
