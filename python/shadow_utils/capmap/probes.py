@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/python/shadow_utils/capmap/probes.py
 # Created by: Ryan Severe
 # Created: 2026-12-14
-# Last Updated: 2026-12-14
+# Last Updated: 2026-12-18
 # Description: Probe evaluation and the derivation rule of the capability-map
 #              engine. evaluate turns one probe and what the runner read into an
 #              outcome and one evidence item; derive and roll turn outcomes into
@@ -48,7 +48,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterable
 
-from .sources import CertError, RepoSnapshot, SourceError, Target, Ticket
+from .sources import CertError, RepoSnapshot, SourceError, Target, Ticket, UnplacedTicket
 
 DEADLINE_TEXT = "deadline reached"
 _STACK_CONF = re.compile(r"^stacks/([^/]+)/stack\.conf$")
@@ -72,6 +72,8 @@ class Reads:
     targets: "list[Target] | SourceError" = field(default_factory=list)
     http: dict[str, "int | SourceError"] = field(default_factory=dict)
     pending: frozenset[str] = frozenset()
+    # Product key to its open tickets marked for it; absent when the feature is off.
+    unplaced: dict[str, "list[UnplacedTicket] | SourceError"] = field(default_factory=dict)
 
 
 def stack_confs(snapshot: RepoSnapshot) -> dict[str, str]:

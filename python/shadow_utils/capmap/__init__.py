@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/python/shadow_utils/capmap/__init__.py
 # Created by: Ryan Severe
 # Created: 2026-12-14
-# Last Updated: 2026-12-14
+# Last Updated: 2026-12-18
 # Description: Package marker for the capability-map engine. Exports the run
 #              entry point, the derivation rule, the map loader, the errors and
 #              the source protocols; the shipped sources and the probe machinery
@@ -55,6 +55,8 @@ from .sources import (
     RepoSource,
     SourceError,
     TicketSource,
+    UnplacedSource,
+    UnplacedTicket,
 )
 
 __all__ = [
@@ -66,6 +68,8 @@ __all__ = [
     "RepoSource",
     "SourceError",
     "TicketSource",
+    "UnplacedSource",
+    "UnplacedTicket",
     "derive",
     "load_map",
     "roll",

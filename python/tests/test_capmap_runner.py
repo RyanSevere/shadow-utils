@@ -4,10 +4,10 @@
 # Path: {PROJECT_ROOT}/python/tests/test_capmap_runner.py
 # Created by: Ryan Severe
 # Created: 2026-12-14
-# Last Updated: 2026-12-14
+# Last Updated: 2026-12-18
 # Description: Tests for the capability-map runner against fake sources. Covers
 #              the output document, the read-once rule, the batch size, the
-#              thread cap and the run deadline.
+#              thread cap, the run deadline and the unplaced-ticket field.
 ################################################################################
 # ===========================================================================
 #
@@ -56,7 +56,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from shadow_utils.capmap import SourceError, run  # noqa: E402
 from shadow_utils.capmap import runner  # noqa: E402
-from shadow_utils.capmap.sources import RepoSnapshot, Sources, Target, Ticket  # noqa: E402
+from shadow_utils.capmap.sources import RepoSnapshot, Sources, Target, Ticket, UnplacedTicket  # noqa: E402
 
 HEADER = """\
 [product]
@@ -168,12 +168,35 @@ class FakeHttp:
         return value
 
 
-def sources(tickets=None, repo=None, prom=None, http=None):
+class FakeUnplaced:
+    def __init__(self, by_key=None, gate=None):
+        self.by_key = by_key or {}
+        self.calls = []
+        self.gate = gate
+        self._lock = threading.Lock()
+
+    def open_for(self, key):
+        with self._lock:
+            self.calls.append(key)
+        if self.gate:
+            self.gate.wait(30)
+        value = self.by_key.get(key, [])
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+def found(ref, title=None):
+    return UnplacedTicket(ref, title or f"Title of {ref}", f"https://example.invalid/{ref}")
+
+
+def sources(tickets=None, repo=None, prom=None, http=None, unplaced=None):
     return Sources(
         tickets=tickets or FakeTickets(),
         repo=repo or FakeRepo(),
         prom=prom or FakeProm([]),
         http=http or FakeHttp(),
+        unplaced=unplaced,
     )
 
 
@@ -475,6 +498,122 @@ class Deadline(RunnerCase):
         started = time.monotonic()
         run([self.write(text)], sources(tickets=FakeTickets(gate=gate)), deadline_s=0.3)
         self.assertLess(time.monotonic() - started, 5)
+
+
+class Unplaced(RunnerCase):
+    def map_text(self, key="demo", cited=(1,)):
+        text = HEADER.format(key=key)
+        for n in cited:
+            text += cap("Build", "core", f"c{n}", ticket_probe(n))
+        return text + cap("Run", "edge", "e", ticket_probe(cited[0] if cited else 1, "x/y"))
+
+    def run_one(self, unplaced, key="demo", cited=(1,), **kw):
+        return run([self.write(self.map_text(key, cited))], sources(unplaced=unplaced), **kw)[0]
+
+    def test_off_gives_null(self):
+        self.assertIsNone(self.run_one(None)["unplaced"])
+
+    def test_read_gives_the_tickets_and_a_null_error(self):
+        fake = FakeUnplaced({"demo": [found("acme/widgets#7", "Seven")]})
+        doc = self.run_one(fake)
+        self.assertEqual(
+            doc["unplaced"],
+            {
+                "tickets": [{"ref": "acme/widgets#7", "title": "Seven", "url": "https://example.invalid/acme/widgets#7"}],
+                "error": None,
+            },
+        )
+        json.dumps(doc)
+
+    def test_no_match_is_an_empty_list_with_a_null_error(self):
+        self.assertEqual(self.run_one(FakeUnplaced())["unplaced"], {"tickets": [], "error": None})
+
+    def test_a_failed_read_is_null_tickets_and_the_text_never_an_empty_list(self):
+        for value in (SourceError("search failed: HTTP 502"), RuntimeError("boom")):
+            with self.subTest(value):
+                doc = self.run_one(FakeUnplaced({"demo": value}))
+                self.assertIsNone(doc["unplaced"]["tickets"])
+                self.assertTrue(doc["unplaced"]["error"])
+        doc = self.run_one(FakeUnplaced({"demo": SourceError("search failed: HTTP 502")}))
+        self.assertEqual(doc["unplaced"], {"tickets": None, "error": "search failed: HTTP 502"})
+
+    def test_a_ticket_the_map_cites_is_left_out_without_regard_to_case(self):
+        fake = FakeUnplaced({"demo": [found("o/r#1"), found("O/R#2"), found("o/r#3")]})
+        text = HEADER.format(key="demo") + cap("Build", "core", "a", ticket_probe(1)) + cap("Run", "edge", "b", ticket_probe(2))
+        doc = run([self.write(text)], sources(unplaced=fake))[0]
+        self.assertEqual([t["ref"] for t in doc["unplaced"]["tickets"]], ["o/r#3"])
+
+    def test_a_ticket_only_another_map_cites_is_still_listed(self):
+        fake = FakeUnplaced({"demo": [found("o/r#1")], "other": []})
+        one = self.write(self.map_text("demo", cited=(2,)), "a.toml")
+        two = self.write(self.map_text("other", cited=(1,)), "b.toml")
+        docs = run([one, two], sources(unplaced=fake))
+        self.assertEqual([t["ref"] for t in docs[0]["unplaced"]["tickets"]], ["o/r#1"])
+
+    def test_tickets_are_ordered_by_repository_then_number(self):
+        fake = FakeUnplaced({"demo": [found("b/b#2"), found("a/z#10"), found("a/z#9"), found("A/a#5"), found("b/b#1")]})
+        doc = self.run_one(fake)
+        self.assertEqual(
+            [t["ref"] for t in doc["unplaced"]["tickets"]],
+            ["A/a#5", "a/z#9", "a/z#10", "b/b#1", "b/b#2"],
+        )
+
+    def test_one_search_per_map_and_a_ticket_with_two_labels_is_listed_for_both(self):
+        shared = found("acme/widgets#4")
+        fake = FakeUnplaced({"demo": [shared], "other": [shared]})
+        one = self.write(self.map_text("demo"), "a.toml")
+        two = self.write(self.map_text("other"), "b.toml")
+        docs = run([one, two], sources(unplaced=fake))
+        self.assertEqual(sorted(fake.calls), ["demo", "other"])
+        for doc in docs:
+            self.assertEqual([t["ref"] for t in doc["unplaced"]["tickets"]], ["acme/widgets#4"])
+
+    def test_a_search_not_finished_by_the_deadline_is_null_tickets_and_the_deadline_text(self):
+        gate = self.gate()
+        started = time.monotonic()
+        doc = self.run_one(FakeUnplaced({"demo": [found("o/r#9")]}, gate=gate), deadline_s=0.5)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertIsNone(doc["unplaced"]["tickets"])
+        self.assertIn("deadline reached", doc["unplaced"]["error"])
+
+    def test_a_slow_search_does_not_change_the_other_reads(self):
+        gate = self.gate()
+        text = self.map_text("demo", cited=(1,))
+        fakes = sources(
+            tickets=FakeTickets({"o/r#1": Ticket("CLOSED", "COMPLETED", True, None, None, None)}),
+            unplaced=FakeUnplaced(gate=gate),
+        )
+        doc = run([self.write(text)], fakes, deadline_s=0.5)[0]
+        caps = {c["name"]: c for c in doc["capabilities"]}
+        self.assertEqual(caps["c1"]["status"], "done")
+        self.assertEqual(caps["c1"]["evidence"][0]["outcome"], "pass")
+
+    def test_statuses_are_identical_with_and_without_the_feature(self):
+        path = self.write(self.map_text("demo", cited=(1, 2)))
+
+        def fakes(unplaced):
+            return sources(
+                tickets=FakeTickets(
+                    {
+                        "o/r#1": Ticket("CLOSED", "COMPLETED", True, "Done", "G", "M"),
+                        "o/r#2": Ticket("OPEN", None, True, "Backlog", None, None),
+                    }
+                ),
+                unplaced=unplaced,
+            )
+
+        off = run([path], fakes(None))[0]
+        on = run([path], fakes(FakeUnplaced({"demo": [found("acme/widgets#1"), found("acme/widgets#2")]})))[0]
+        self.assertIsNone(off.pop("unplaced"))
+        self.assertIsNotNone(on.pop("unplaced"))
+        off.pop("generated")
+        on.pop("generated")
+        self.assertEqual(off, on)
+
+    def test_the_search_reads_no_ticket_that_no_probe_cites(self):
+        tickets = FakeTickets()
+        run([self.write(self.map_text("demo"))], sources(tickets=tickets, unplaced=FakeUnplaced({"demo": [found("o/r#99")]})))
+        self.assertEqual(tickets.calls, [["o/r#1", "x/y#1"]])
 
 
 class Evidence(RunnerCase):

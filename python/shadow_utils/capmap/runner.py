@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/python/shadow_utils/capmap/runner.py
 # Created by: Ryan Severe
 # Created: 2026-12-14
-# Last Updated: 2026-12-14
+# Last Updated: 2026-12-18
 # Description: Orders the capability-map run. Loads every map, gathers each
 #              repository, ref batch, blob, URL and the Prometheus targets once
 #              on capped threads under one deadline, evaluates every probe, and
@@ -56,6 +56,7 @@ from .sources import GRAPHQL_BATCH, RepoSnapshot, SourceError, Sources
 
 RUN_DEADLINE_S = 60
 MAX_CONCURRENCY = 8
+UNPLACED_PENDING = "unplaced:"  # prefix of a Reads.pending name for an unfinished search
 
 
 def _guard(call: Callable[[], object], what: str) -> object:
@@ -105,12 +106,25 @@ def _gather(maps: list[MapFile], sources: Sources, pool: ThreadPoolExecutor, dea
     url_jobs = {url: pool.submit(_guard, lambda u=url: sources.http.get(u), url) for url in want["urls"]}
     prom_job = pool.submit(_guard, sources.prom.targets, "prometheus") if want["prom"] else None
 
+    unplaced_jobs: dict[str, Future] = {}
+    if sources.unplaced is not None:
+        source = sources.unplaced
+        for key in dict.fromkeys(m.product.key for m in maps):
+            unplaced_jobs[key] = pool.submit(_guard, lambda k=key: source.open_for(k), f"unplaced {key}")
+
     everything = [f for _, f in ticket_jobs] + list(repo_jobs.values()) + list(url_jobs.values())
+    everything += list(unplaced_jobs.values())
     if prom_job:
         everything.append(prom_job)
     wait(everything, timeout=remaining())
 
     pending: set[str] = set()
+    unplaced: dict[str, object] = {}
+    for key, future in unplaced_jobs.items():
+        if future.done():
+            unplaced[key] = future.result()
+        else:
+            pending.add(UNPLACED_PENDING + key)
     tickets: dict[str, object] = {}
     for batch, future in ticket_jobs:
         if not future.done():
@@ -153,7 +167,7 @@ def _gather(maps: list[MapFile], sources: Sources, pool: ThreadPoolExecutor, dea
     for repo, snapshot in list(repos.items()):
         if isinstance(snapshot, RepoSnapshot):
             repos[repo] = _with_prefetched(snapshot, repo, blob_jobs)
-    return Reads(tickets, repos, targets, http, frozenset(pending))  # type: ignore[arg-type]
+    return Reads(tickets, repos, targets, http, frozenset(pending), unplaced)  # type: ignore[arg-type]
 
 
 def _with_prefetched(snapshot: RepoSnapshot, repo: str, jobs: dict[tuple[str, str], Future]) -> RepoSnapshot:
@@ -178,6 +192,29 @@ def _evidence(e: Evidence) -> dict:
     if e.ref is not None:
         item.update(ref=e.ref, goal=e.goal, milestone=e.milestone)
     return item
+
+
+def _ref_order(ref: str) -> tuple[str, int]:
+    repo, _, number = ref.rpartition("#")
+    return repo.casefold(), int(number)
+
+
+def _unplaced(m: MapFile, reads: Reads) -> dict | None:
+    """The unplaced field: null when the feature is off, else the tickets or the error."""
+    key = m.product.key
+    if UNPLACED_PENDING + key in reads.pending:
+        return {"tickets": None, "error": f"{key}: {DEADLINE_TEXT}"}
+    if key not in reads.unplaced:
+        return None
+    answer = reads.unplaced[key]
+    if isinstance(answer, SourceError):
+        return {"tickets": None, "error": str(answer)}
+    cited = {
+        probe["ref"].casefold() for c in m.capabilities for probe in c.probes if probe["kind"] == "ticket"
+    }
+    left = [t for t in answer if t.ref.casefold() not in cited]
+    left.sort(key=lambda t: _ref_order(t.ref))
+    return {"tickets": [{"ref": t.ref, "title": t.title, "url": t.url} for t in left], "error": None}
 
 
 def _document(m: MapFile, reads: Reads, keys: set[str], generated: str) -> dict:
@@ -225,6 +262,7 @@ def _document(m: MapFile, reads: Reads, keys: set[str], generated: str) -> dict:
             }
             for cap, status, evidence in entries
         ],
+        "unplaced": _unplaced(m, reads),
     }
 
 
