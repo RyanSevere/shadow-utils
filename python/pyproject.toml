@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shadow-utils"
-version = "0.3.0"
+version = "0.3.1"
 description = "Shared utility libraries, starting with a secrets resolver with a TTL cache"
 requires-python = ">=3.11"
 license = "MIT"
